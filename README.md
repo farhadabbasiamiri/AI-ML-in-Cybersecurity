@@ -9,39 +9,48 @@ Group 1A capstone project, AI/ML in Cybersecurity, Laurentian University, Fall 2
 
 ## What it does
 
-Security analysts receive far more alerts than they can read, and most are harmless. TriageMate does the first pass for them. An analyst loads a batch of SIEM alerts, and for each one the agent:
+Security analysts receive far more alerts than they can read, and most are harmless. TriageMate does the first pass for them. An analyst loads a batch of SIEM alerts. For each alert, the deterministic pipeline:
 
-1. Summarizes what happened in plain English.
-2. Maps it to a MITRE ATT&CK tactic and technique.
-3. Assigns a risk score and priority, and explains why.
-4. Recommends safe next investigation steps.
+1. Parses and normalizes its fields.
+2. Calculates a rule-based risk score and priority.
+3. Predicts a category with the ML classifier.
+4. Maps behavior to MITRE ATT&CK.
+
+The configured LLM agent then selects registered tools when useful, uses their
+results to explain the alert, and recommends safe investigation steps.
 
 Nothing becomes a final ticket until the analyst approves it. The default is
-local Ollama, but the project can also use a hosted Groq or Gemini model when
-you do not want to download a multi-gigabyte local model.
+local Ollama, but the project can also use hosted Groq, Gemini, or OpenAI models
+when you do not want to download a multi-gigabyte local model.
 
 ---
 
 ## How it works
 
-TriageMate uses a hybrid design. Plain Python always parses and scores each alert first, so the app works even if the model is offline. A local LLM then adds reasoning and chooses which tools to run. The analyst approves before anything is finalized.
+TriageMate uses a hybrid design. Plain Python parses, scores, classifies, and maps each alert first, so the app has a deterministic baseline. A configured LLM agent can then select registered analysis tools, interpret their results, and draft an explanation. The analyst approves before a ticket is finalized.
 
 ```
 Upload alerts
       |
       v
-Log parser  ->  Rule based scorer  ->  MITRE lookup     (always run, deterministic)
+Parser -> Rule-based scorer -> ML category -> MITRE lookup (deterministic)
       |
       v
-Configured LLM (Ollama, Groq, or Gemini) writes the explanation: (one LLM step)
-   - MITRE lookup        tactic and technique
-   - Ticket writer       structured JSON ticket
+Configured LLM agent (Ollama, Groq, Gemini, or OpenAI)
+   - selects a registered analysis tool when useful (for example RAG guidance)
+   - receives the tool result and returns a structured explanation
+   - may create an in-memory ticket draft; this is not final approval
       |
       v
 Analyst approval  ->  Approved ticket (JSON)            (human in the loop)
 ```
 
-If the LLM times out or is not installed, the alert still reaches the analyst with its rule based score and a fallback explanation, so a demo never stalls.
+For Groq, a required dispatcher function lets the model choose an analysis tool
+on its first turn; the application runs that registered tool locally and returns
+the result to the model. In a successful run, the trace shows the selected tool
+and its reason. A retrieved MITRE or playbook passage is supporting guidance,
+not proof that the described behavior occurred. If the LLM is unavailable or
+its tool loop fails, the rule-based fallback remains available.
 
 ---
 
@@ -61,7 +70,8 @@ triagemate/
     mitre.py             MITRE ATT&CK lookup tool
     ml_classifier.py     TF-IDF + Logistic Regression category model
     llm.py               configured LLM agent with safe fallback
-    pipeline.py          load -> parse -> score -> MITRE
+    tools.py             validated local analysis and ticket-draft tools
+    pipeline.py          load -> parse -> score -> ML category -> MITRE
   eval/
     evaluate.py          precision and recall against the answer key
   tests/
@@ -100,12 +110,13 @@ You will know the environment is active when `(.venv)` appears at the start of y
 python app.py
 ```
 
-The terminal prints a local address such as `http://127.0.0.1:7860`. Open it in a browser. The interface has four tabs:
+The terminal prints a local address such as `http://127.0.0.1:7860`. Open it in a browser. The interface has tabs for:
 
 1. **Upload** - load a JSON Lines file, or leave it empty to use the built in sample set, then click "Load and triage".
 2. **Alert queue** - all alerts sorted by risk, most serious at the top.
 3. **Alert detail** - pick an alert to see its score, MITRE mapping, and reasons. Click "Run AI analysis" for the LLM summary and next steps, with a tool trace of each step the agent took.
 4. **Approval and ticket** - approve an alert to create its JSON ticket.
+5. **Dashboard** - review summaries of the loaded alert batch.
 
 To stop the app, press Ctrl and C in the terminal.
 
@@ -117,8 +128,8 @@ analysis, see **LLM_SETUP.md**.
 ## Turning on an LLM provider
 
 1. Keep the default Ollama setup, or copy `.env.example` to `.env`.
-2. For a no-download setup, select `LLM_PROVIDER=groq` or `LLM_PROVIDER=gemini`
-   and add the corresponding API key.
+2. For a no-download setup, choose `LLM_PROVIDER=openai`, `LLM_PROVIDER=groq`,
+   or `LLM_PROVIDER=gemini`, and add the corresponding API key.
 3. Restart the app. The Upload tab status line will show the provider status.
 
 Full details and troubleshooting are in **LLM_SETUP.md**. Keep Ollama bound to localhost, since its API has no authentication by default.
@@ -160,7 +171,7 @@ The dataset contains 188 labelled alerts: 91 generated examples, 93 selected rec
 
 ## Technology
 
-Python, Gradio, scikit-learn (TF-IDF and Logistic Regression), Groq/Ollama/Gemini
+Python, Gradio, scikit-learn (TF-IDF and Logistic Regression), OpenAI/Groq/Ollama/Gemini
 LLM providers, a rule-based scorer, MITRE lookup, pandas, and pytest.
 
 ---

@@ -43,14 +43,16 @@ Recovery.
 ### RAG
 
 RAG means Retrieval-Augmented Generation. The application searches its local
-MITRE ATT&CK and SOC playbook knowledge base, then gives the relevant passages
-to the LLM so its answer is grounded in project knowledge.
+MITRE ATT&CK and SOC playbook knowledge base when the agent selects the
+`retrieve_guidance` tool. The matching passages are returned to the model to
+ground its answer.
 
 ### LLM
 
-LLM means Large Language Model. TriageMate currently uses the Groq API with the
-configured model from `.env`. The LLM generates a readable summary, explains
-the priority, and recommends safe investigation steps.
+LLM means Large Language Model. TriageMate can use local Ollama or the hosted
+OpenAI, Groq, or Gemini API configured in `.env`. The agent selects registered
+tools, reviews their results, then generates a readable summary, explains the
+priority, and recommends safe investigation steps.
 
 ### Human-in-the-loop
 
@@ -73,16 +75,13 @@ Calculate deterministic risk score
 Map behavior to MITRE ATT&CK
       |
       v
-Retrieve relevant MITRE and playbook knowledge
-      |
-      v
 Display alerts in the queue
       |
       v
 Request AI analysis
       |
       v
-Generate summary, priority reason, and safe next steps
+LLM selects tools -> tools return results -> generate analysis
       |
       v
 Analyst reviews and approves
@@ -101,12 +100,13 @@ Display dashboard and evaluation results
 The application starts from `app.py`. It loads the Gradio interface, alert
 pipeline, RAG knowledge base, dashboard, and configured LLM provider.
 
-The LLM configuration is read from the project-root `.env` file:
+The LLM configuration is read from the project-root `.env` file. For direct
+OpenAI API access, configure:
 
 ```text
-LLM_PROVIDER=groq
-LLM_MODEL=<configured Groq model>
-GROQ_API_KEY=<private API key>
+LLM_PROVIDER=openai
+LLM_MODEL=gpt-5.4-mini
+OPENAI_API_KEY=<private API key>
 ```
 
 The API key must never be included in this document or committed to Git. The
@@ -181,15 +181,15 @@ T1490 - Inhibit System Recovery
 Tactic: Impact
 ```
 
-### Step 6: RAG retrieval
+### Step 6: Agent-selected RAG retrieval (optional)
 
-`triage/rag.py` searches the project knowledge base for relevant information.
-The knowledge base contains MITRE technique descriptions and SOC
-investigation playbook guidance.
+`triage/rag.py` provides a tool for searching the project knowledge base, which
+contains MITRE technique descriptions and SOC investigation playbook guidance.
+The agent may select it when additional guidance is useful; retrieval is not
+automatically run for every alert before the LLM.
 
-For example, an alert involving LSASS memory access may retrieve guidance about
-credential dumping, process creation logs, account activity, and host
-investigation.
+Retrieved passages provide investigation context and citations. They are not
+confirmation that each described technique occurred in the alert.
 
 ### Step 7: Alert queue
 
@@ -203,17 +203,20 @@ important alerts.
 ### Step 8: AI analysis
 
 When the analyst selects an alert and clicks **Run AI analysis**, or runs AI
-analysis over a queue, `triage/llm.py` sends the following information to
-Groq:
+analysis over a queue, `triage/llm.py` sends the following information to the
+configured provider:
 
 - Normalized alert fields
-- Rule-based score and priority
-- Category
+- Rule-based score, priority, and reasons
+- Rule-based and ML category results, including ML confidence
 - MITRE technique
-- Retrieved RAG knowledge
 - Relevant raw log content
 
-The LLM is instructed to return structured JSON containing:
+The model can select registered tools, such as RAG guidance, MITRE lookup, or
+ticket-draft generation. Each call is validated and its result is returned to
+the model for the next turn. The tool loop has a fixed limit so an agent cannot
+continue indefinitely. The final model response is validated as structured JSON
+containing:
 
 ```json
 {
@@ -228,13 +231,14 @@ The LLM is instructed to return structured JSON containing:
 }
 ```
 
-The application adds the RAG citations and displays the result in the Alert
-Detail tab.
+The application adds citations from any RAG tool result and displays the result
+in the Alert Detail tab. If the agent cannot use tools or produce valid output,
+the deterministic fallback remains available.
 
 ### Step 9: Fallback behavior
 
-If Groq is unavailable, the API key is invalid, the request times out, or the
-response cannot be parsed, the application uses a predefined rule-based
+If the configured provider is unavailable, the API key is invalid, the request
+times out, or the response cannot be parsed, the application uses a predefined rule-based
 explanation instead of crashing.
 
 The result is labelled as a rule-based fallback. This means the core
@@ -257,11 +261,21 @@ The Alert Detail tab displays:
 - Safe next steps
 - RAG citations
 
-The tool trace shows the processing sequence:
+The trace distinguishes deterministic steps that already ran from tools chosen
+and called by the LLM. In this example, the pipeline line is pre-processing;
+the agent selected and executed `retrieve_guidance`:
 
 ```text
-Parser -> Scorer -> MITRE lookup -> RAG retrieval -> LLM analysis
+[pipeline] parse, rule score, ML category, and MITRE ran before agent analysis
+[agent tool] retrieve_guidance returned 3 passages: ... | selected because: ...
+[agent] completed ... source=LLM agent (groq/openai/gpt-oss-20b)
 ```
+
+The successful `LLM agent` source means a registered tool succeeded and the
+final response passed validation; a `rule_based_fallback` source includes a
+failure reason. Other registered tools may be selected when useful. The
+draft-ticket tool only creates an in-memory draft; it does not bypass analyst
+approval. The example does not show a ticket draft or approval.
 
 ### Step 11: Human review and approval
 
@@ -311,14 +325,14 @@ MITRE mapping, RAG retrieval, and fallback behavior.
 TriageMate is a hybrid system:
 
 ```text
-Deterministic Python tools = reliable analysis
-Groq LLM                  = explanation and recommendations
-Human analyst             = final approval
+Deterministic Python pipeline = reliable baseline
+Configured LLM agent          = selects tools, explains, recommends
+Human analyst                 = final approval
 ```
 
 The LLM does not replace the entire security pipeline. The parser, scorer,
-MITRE mapper, and RAG retriever run first. The LLM then uses their outputs to
-produce a grounded explanation. This design makes the system safer,
+classifier, and MITRE mapper run first. The LLM then chooses registered tools
+when helpful and interprets their results. This design makes the system safer,
 explainable, and usable even when the LLM is unavailable.
 
 ## 6. Short presentation explanation
@@ -326,8 +340,8 @@ explainable, and usable even when the LLM is unavailable.
 > TriageMate helps SOC analysts process large numbers of security alerts.
 > First, it normalizes each alert and applies a deterministic rule-based risk
 > scorer. It then maps suspicious behavior to MITRE ATT&CK and retrieves
-> relevant investigation guidance using RAG. Groq generates a concise summary,
+> relevant investigation guidance using RAG. The configured LLM generates a concise summary,
 > explains the priority, and recommends safe next steps. The analyst reviews
 > the result and must approve it before a structured JSON ticket is created.
-> If Groq is unavailable, the application uses a rule-based fallback so the
+> If the provider is unavailable, the application uses a rule-based fallback so the
 > workflow continues safely.

@@ -13,15 +13,15 @@ a batch of SIEM alerts; for each one the agent summarises it, maps it to a MITRE
 ATT&CK technique, scores its risk, explains why, cites supporting knowledge, and
 recommends safe next steps. A human approves before any ticket is finalised.
 The deterministic pipeline runs locally. The LLM can use local Ollama or the
-optional hosted Groq/Gemini providers; hosted providers require an API key and
-should only receive synthetic or approved data.
+optional hosted OpenAI, Groq, or Gemini providers; hosted providers require an
+API key and should only receive synthetic or approved data.
 
 ---
 
 ## 2. The big picture (how one alert flows through the system)
 
 ```
-                 data/all_alerts.jsonl  (real, referenced alerts)
+                 data/all_alerts.jsonl  (curated alert dataset)
                               |
                               v
    [1] parser.py      normalise the raw alert into flat fields
@@ -33,24 +33,25 @@ should only receive synthetic or approved data.
    [3] ml_classifier.py  TF-IDF + Logistic Regression category prediction
                               |
                               v
-   [4] mitre.py       map the alert to a MITRE ATT&CK technique (always runs)
+   [4] mitre.py       map the alert to a MITRE ATT&CK technique
                               |
                               v
-   [5] rag.py         retrieve relevant ATT&CK + playbook knowledge (always runs)
+                     alert queue / analyst selects alert
                               |
                               v
-   [6] llm.py         configured LLM writes summary, priority reason, safe steps,
-                      grounded in the retrieved knowledge, with citations
-                      (falls back to rules if the LLM is offline)
+   [5] llm.py         configured agent selects a registered tool when useful
+                      (RAG retrieval runs if selected), then returns analysis
+                      as validated JSON; falls back to rules on failure
                               |
                               v
-   [7] app.py         analyst reviews everything, then APPROVES
+   [6] app.py         analyst reviews everything, then APPROVES
                               |
                               v
                       JSON ticket (priority, MITRE, summary, steps, citations)
 ```
 
-Steps 1 to 5 run locally before the LLM request. The ML model is trained from
+Steps 1 to 4 run locally before the LLM request. RAG is available as an agent
+tool and is not an unconditional pre-LLM pipeline step. The ML model is trained from
 the labelled training data and then performs local inference; the rule-based
 scorer remains the safety baseline. The LLM is the explanation layer and
 degrades safely. This is the "hybrid" design: reliable core, intelligent layer
@@ -81,16 +82,16 @@ on top.
 - `rag.py` - the retriever. Builds a knowledge base from the ATT&CK subset and the
   SOC playbook, then returns the most relevant passages for an alert. Two backends
   (see section 5).
-- `llm.py` - `analyze_with_llm()` calls the configured Ollama, Groq, or Gemini
-  model to write the analyst-facing summary, priority reason, and next steps,
-  grounded in the retrieved knowledge. Falls back to rules if the provider is
-  unavailable.
+- `llm.py` - `analyze_with_llm()` runs a bounded tool-calling loop with the
+  configured OpenAI, Ollama, Groq, or Gemini model. The model selects registered tools,
+  interprets their results, and returns a validated summary and next steps.
+  Falls back to rules if the provider or tool loop fails.
 - `pipeline.py` - ties steps 1 to 4 together and produces the sorted alert queue.
 - `knowledge/mitre_kb.json` - the ATT&CK technique descriptions (the RAG source).
 - `knowledge/playbook.json` - the SOC investigation playbook (the other RAG source).
 
 ### Application and support
-- `app.py` - the Gradio interface (four tabs).
+- `app.py` - the Gradio interface (five tabs).
 - `eval/evaluate.py` - measures accuracy against the answer key.
 - `tests/test_pipeline.py` - unit tests (run with `pytest`).
 
@@ -121,21 +122,29 @@ changing data to regenerate the metrics.
 The course guide is explicit: a UI wired to one classifier is not an agent. The
 agent must select and run tools, interpret the results, and respond. In TriageMate:
 
-- The deterministic tools (parser, scorer, MITRE lookup, RAG retriever) are real
-  Python tools with clear inputs and outputs.
-- The LLM receives the alert plus the tool outputs and the retrieved knowledge,
-  and produces a grounded decision with citations.
-- The tool trace panel in the UI shows every tool that ran and what it returned,
-  so a reviewer can verify the workflow.
+- The LLM receives deterministic pipeline results and can select from registered
+  parser, scorer, MITRE, RAG, and pending-ticket-draft tools.
+- For Groq, a required dispatcher function captures the model's selected
+  analysis tool on the first turn. For example, it can select
+  `retrieve_guidance`; the dispatcher is not itself the analysis result.
+- The application executes the selected registered function locally and returns
+  its result to the model, which then produces the final analysis.
+- Tool calls are bounded; arguments are checked before execution, and the model
+  receives each tool result before producing its final analysis.
+- The tool trace panel reports actual agent tool calls. It distinguishes those
+  from parsing, scoring, ML classification, and MITRE mapping already performed
+  by the deterministic pipeline.
+- `draft_ticket` creates only an in-memory draft. The analyst approval flow is
+  still required before the application creates a final ticket.
 
 ---
 
 ## 5. How RAG works here (the part that grounds the answers)
 
-RAG means Retrieval Augmented Generation. Instead of letting the LLM answer from
-memory, we store reference knowledge and retrieve the relevant pieces for each
-alert, then hand them to the LLM. This keeps answers accurate and lets us cite
-sources.
+RAG means Retrieval Augmented Generation. Instead of relying only on the LLM's
+pretrained knowledge, the agent can retrieve relevant pieces from the local
+reference knowledge base and pass them to the LLM. The returned sources can be
+cited; retrieval provides context, not proof that a technique occurred.
 
 Knowledge base = MITRE ATT&CK technique descriptions (`mitre_kb.json`) plus the
 SOC playbook (`playbook.json`).
@@ -158,12 +167,24 @@ search. The UI shows which backend is active.
 
 ## 6. How the LLM step works (and why it is safe)
 
-`llm.py` calls the configured provider. Before calling, it retrieves knowledge
-(RAG) and puts it in the prompt, asking the model to ground its answer and
-respond in strict JSON. If the provider is unavailable, times out, or errors,
-the code catches it and returns a rule-based explanation instead, still with
-citations. So the app always produces a result. The UI labels whether the
-answer came from the LLM or the fallback.
+`llm.py` sends the alert and deterministic results to the configured provider
+with registered tool definitions. For Groq, the first API call requires the
+dispatcher function; the model selects an allowed analysis tool and gives a
+reason. The application validates that selection, runs the selected local tool,
+and returns the result to the model. For example, a successful run may show
+`retrieve_guidance` returning three MITRE/playbook passages before the model
+returns its final structured JSON. Other providers use their supported function
+calling flow. If the provider is
+unavailable, times out, or returns unusable tool calls, the code uses a
+rule-based explanation and local citations. The UI labels whether the result
+came from the agent or the fallback.
+
+The trace's `[pipeline]` entry describes deterministic work completed before
+the agent. An `[agent tool]` entry identifies a tool actually selected and
+executed during the agent loop. Retrieved ATT&CK passages are contextual
+guidance, not proof that the alert exhibits every listed technique. A successful
+`source=LLM agent (...)` indicates that a registered tool succeeded and the
+final response passed validation; it does not replace analyst review.
 
 To enable the real LLM, configure `.env` as described in `LLM_SETUP.md`, then
 start the app.

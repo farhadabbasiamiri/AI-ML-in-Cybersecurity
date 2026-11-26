@@ -59,14 +59,16 @@ def test_mitre_lookup_maps_known_techniques():
 
 
 def test_llm_fallback_never_crashes():
-    # With no Ollama running, analyze_with_llm must return a usable result.
+    # A provider failure must still return a usable rule-based result.
     from triage.llm import analyze_with_llm
     e = {"rule_name": "Shadow copies deleted", "host": "SRV-01", "user": "x",
          "src_ip": None, "log_source": "Security", "raw_log": "vssadmin delete shadows",
          "priority": "Critical", "score": 90, "category_guess": "ransomware",
          "reasons": ["matched ransomware signal (+55)"],
          "mitre_id": "T1490", "mitre_name": "Inhibit System Recovery", "mitre_tactic": "Impact"}
-    out = analyze_with_llm(e)
+    from unittest.mock import patch
+    with patch("triage.llm._request_model", side_effect=ValueError("provider offline")):
+        out = analyze_with_llm(e)
     assert out["priority"] in ("Low", "Medium", "High", "Critical")
     assert isinstance(out["next_steps"], list) and len(out["next_steps"]) >= 1
 
@@ -89,9 +91,11 @@ def test_rag_always_returns_a_source():
 def test_llm_analysis_includes_citations():
     from triage.pipeline import triage_one
     from triage.llm import analyze_with_llm
+    from unittest.mock import patch
     a = triage_one({"alert_id": "X", "rule_name": "Shadow copies deleted",
                     "raw_log": "vssadmin delete shadows /all /quiet",
                     "vendor_severity": "critical", "host": {"name": "SRV-1"},
                     "user": {"name": "a"}})
-    out = analyze_with_llm(a)
+    with patch("triage.llm._request_model", side_effect=ValueError("provider offline")):
+        out = analyze_with_llm(a)
     assert isinstance(out.get("citations"), list) and len(out["citations"]) >= 1

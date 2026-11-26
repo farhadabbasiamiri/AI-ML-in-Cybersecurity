@@ -2,9 +2,9 @@
 SOC Alert Triage Agent (MVP)
 
 Pipeline (parse + rule score + ML category + MITRE lookup) runs on load.
-The configured LLM agent runs on demand in the Alert Detail tab and
-writes the summary, priority reason, and safe next steps. If Ollama is not
-running, a rule based fallback is used so the demo never breaks.
+The configured LLM agent runs on demand in the Alert Detail tab, selects
+registered tools, and writes the summary and safe next steps. If the provider
+is unavailable, a rule-based fallback keeps the demo usable.
 
 Run:  python app.py   then open the local URL it prints.
 Optional LLM:  install Ollama, then  ollama pull llama3.1:8b
@@ -16,8 +16,8 @@ import gradio as gr
 import pandas as pd
 
 from triage.pipeline import load_alerts, triage_all, PRIORITY_RANK
-from triage.llm import LLM_PROVIDER, analyze_with_llm, llm_available
-from triage.rag import retrieve, backend_name
+from triage.llm import LLM_MODEL, LLM_PROVIDER, analyze_with_llm, llm_available
+from triage.rag import backend_name
 from triage import dashboard as dash
 
 DEFAULT_DATA = "data/all_alerts.jsonl"
@@ -42,7 +42,7 @@ def build_queue(file_obj):
     choices = df["alert_id"].tolist()
     online = "online" if llm_available() else "offline (fallback will be used)"
     msg = (f"Loaded {len(df)} alerts. {df['priority'].value_counts().to_dict()}  "
-           f"| LLM provider: {LLM_PROVIDER} ({online}) | RAG: {backend_name()}")
+           f"| LLM: {LLM_PROVIDER}/{LLM_MODEL} ({online}) | RAG: {backend_name()}")
     first = choices[0] if choices else None
     return view, msg, gr.update(choices=choices, value=first), gr.update(choices=choices, value=first)
 
@@ -91,8 +91,8 @@ def run_ai_over_queue(limit, progress=gr.Progress()):
     STATE.setdefault("rag", {})
     for aid in progress.tqdm(todo, desc="Running AI over queue"):
         row = df[df["alert_id"] == aid].iloc[0].to_dict()
-        STATE["rag"][aid] = retrieve(f"{row['rule_name']} {row['raw_log']}", k=3)
         STATE["analysis"][aid] = analyze_with_llm(row)
+        STATE["rag"][aid] = STATE["analysis"][aid].get("retrieved_passages", [])
     done = len(STATE["analysis"])
     disagreements = sum(1 for _, r in df.iterrows()
                         if STATE["analysis"].get(r["alert_id"], {}).get("priority")
@@ -118,11 +118,22 @@ def show_detail(alert_id):
         a = STATE["analysis"][alert_id]
         steps = "\n".join(f"  {i+1}. {s}" for i, s in enumerate(a.get("next_steps", [])))
         cites = "\n".join(f"  - {c}" for c in a.get("citations", [])) or "  - (none)"
+        draft = next(
+            (entry["result"] for entry in a.get("tool_trace", [])
+             if entry.get("name") == "draft_ticket" and entry.get("ok")),
+            None,
+        )
+        draft_block = ""
+        if draft:
+            draft_block = (
+                "\n\n**Agent ticket draft:** "
+                f"{draft.get('status', 'pending human approval')}"
+            )
         llm_block = (f"**AI summary:** {a.get('summary','')}\n\n"
                      f"**AI priority:** {a.get('priority','')} - {a.get('priority_reason','')}\n\n"
                      f"**Recommended safe next steps:**\n{steps}\n\n"
                      f"**Sources cited (RAG):**\n{cites}\n\n"
-                     f"_source: {a.get('source','')}_")
+                     f"_source: {a.get('source','')}_{draft_block}")
 
     # retrieved knowledge passages (shown once AI analysis has run)
     rag_block = ""
@@ -161,26 +172,44 @@ def show_detail(alert_id):
 
 
 def run_ai(alert_id):
-    """Run the LLM step for one alert and show a tool trace."""
+    """Run the LLM tool-calling agent and show its actual tool trace."""
     df = STATE["df"]
     if df is None or not alert_id:
         return "Load alerts and pick one first.", ""
     row = df[df["alert_id"] == alert_id].iloc[0].to_dict()
 
-    trace = []
     t0 = time.time()
-    trace.append(f"[parser]  normalized alert {alert_id}")
-    trace.append(f"[scorer]  rule score={row['score']} priority={row['priority']}")
-    trace.append(f"[mitre]   {row['mitre_id']} {row['mitre_name']}")
-    hits = retrieve(f"{row['rule_name']} {row['raw_log']}", k=3)
-    STATE.setdefault("rag", {})[alert_id] = hits
-    trace.append(f"[rag]     retrieved {len(hits)} passages via {backend_name()}:")
-    for h in hits:
-        trace.append(f"            - {h['score']} {h['source']}")
-    trace.append(f"[llm]     calling local model...")
     analysis = analyze_with_llm(row)
     STATE["analysis"][alert_id] = analysis
-    trace.append(f"[llm]     done in {time.time()-t0:.1f}s  source={analysis.get('source')}")
+    STATE.setdefault("rag", {})[alert_id] = analysis.get("retrieved_passages", [])
+    trace = [
+        f"[agent] configured provider={LLM_PROVIDER} model={LLM_MODEL}",
+        f"[pipeline] parse, rule score, ML category, and MITRE ran before agent analysis",
+    ]
+    for call in analysis.get("tool_trace", []):
+        if not call.get("ok"):
+            trace.append(f"[tool error] {call['name']}: {call['result'].get('error', 'invalid call')}")
+        elif call["name"] == "retrieve_guidance":
+            sources = ", ".join(item["source"] for item in call["result"] if item.get("source"))
+            reason = call.get("selection_reason")
+            trace.append(
+                f"[agent tool] retrieve_guidance returned {len(call['result'])} passages"
+                + (f": {sources}" if sources else "")
+                + (f" | selected because: {reason}" if reason else "")
+            )
+        elif call["name"] == "draft_ticket":
+            trace.append(
+                f"[agent tool] draft_ticket created {call['result'].get('status', 'a pending draft')}"
+            )
+        else:
+            reason = call.get("selection_reason")
+            trace.append(
+                f"[agent tool] {call['name']} completed"
+                + (f" | selected because: {reason}" if reason else "")
+            )
+    trace.append(
+        f"[agent] completed in {time.time()-t0:.1f}s source={analysis.get('source')}"
+    )
     detail, _ = show_detail(alert_id)
     return detail, "\n".join(trace)
 
