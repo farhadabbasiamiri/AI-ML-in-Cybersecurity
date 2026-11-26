@@ -61,11 +61,12 @@ on top.
 ## 3. The files, one by one
 
 ### Data
-- `data/all_alerts.jsonl` - 53 real alerts, one JSON object per line. No answer
-  labels inside, because the agent should not see the answers.
-- `data/all_labels.csv` - the answer key (alert_id, category, priority), used only
-  for evaluation.
-- `data/DATA_CARD.md` - where every alert came from, with a full reference table.
+- `data/all_alerts.jsonl` - 188 alert records, one JSON object per line. Ground
+  truth labels are kept separately from the input records.
+- `data/all_labels.csv` - 188 ground-truth labels keyed by alert ID, used for
+  classifier training and evaluation.
+- `data/DATA_CARD.md` - source composition, label distribution, provenance,
+  and dataset limitations.
 
 ### The triage package (`triage/`)
 - `parser.py` - `parse_alert()` flattens a raw alert (nested JSON) into standard
@@ -171,20 +172,16 @@ start the app.
 
 ## 7. The data: where it comes from and how it was built
 
-All 53 alerts are real events from the two sources in the course resources:
-- OTRF Security-Datasets (https://github.com/OTRF/Security-Datasets)
-- Splunk Attack Data (https://github.com/splunk/attack_data)
+The current dataset contains 188 alerts: 91 generated examples, 93 selected
+records from OTRF Security-Datasets, and 4 selected records from Splunk Attack
+Data. The synthetic examples use `data/generate_alerts.py` with seed 42. The
+exact source path or generator reference is recorded in each alert's
+`data_source` field. The generated examples can be recreated separately, but
+the generator does not rebuild the combined, curated dataset.
 
-Each source recording contains thousands of mixed events. For every dataset we
-extracted the single event that reveals the technique (for example, the process
-that accesses LSASS, or the command that deletes shadow copies). Benign and
-false-positive alerts are real background events from the same recordings. Every
-alert keeps a `data_source` reference to its exact origin. Full detail and the
-reference table are in `data/DATA_CARD.md`.
-
-Labelling note: the source (where it came from) is a verifiable fact. Attack
-labels come from the known technique of each dataset. Benign and false-positive
-labels are team judgement on real events, documented openly.
+Some benign and false-positive labels are assigned by the team based on source
+context; they are not necessarily labels supplied by the source datasets. See
+`data/DATA_CARD.md` for the label counts, source details, and limitations.
 
 ---
 

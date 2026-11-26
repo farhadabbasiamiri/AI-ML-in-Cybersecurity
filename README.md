@@ -51,7 +51,7 @@ If the LLM times out or is not installed, the alert still reaches the analyst wi
 triagemate/
   app.py                 Gradio web app (the interface)
   data/
-    all_alerts.jsonl     110 alerts (synthetic + real OTRF + ransomware)
+    all_alerts.jsonl     188 alerts (synthetic + public OTRF + Splunk)
     all_labels.csv       answer key for evaluation
     generate_alerts.py   synthetic alert generator
     DATA_CARD.md         where the data came from and its limits
@@ -143,7 +143,7 @@ numbers.
 
 ## Data
 
-The dataset combines three sources: 100 synthetic alerts generated with a fixed seed, 4 real attack recordings from the OTRF Security-Datasets, and 6 ransomware alerts modelled on the splunk/attack_data datasets. Every alert carries a `data_source` field. Full detail, schema, and limitations are in **data/DATA_CARD.md**. All data is synthetic or from public research datasets; no real company logs or personal data are used.
+The dataset contains 188 labelled alerts: 91 generated examples, 93 selected records from the public OTRF Security-Datasets, and 4 selected records from Splunk Attack Data. Each alert records its provenance in `data_source`. See **data/DATA_CARD.md** for the schema, label distribution, source details, and limitations. This curated dataset is for coursework and is not representative of production SOC traffic.
 
 ---
 
