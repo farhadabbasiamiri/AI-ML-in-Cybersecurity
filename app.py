@@ -21,6 +21,7 @@ from triage.rag import retrieve, backend_name
 from triage import dashboard as dash
 
 DEFAULT_DATA = "data/all_alerts.jsonl"
+DASHBOARD_REFRESH_SECONDS = 30
 PRIORITY_EMOJI = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🟢"}
 STATE = {"df": None, "approved": set(), "analysis": {}}
 
@@ -238,7 +239,8 @@ def refresh_dashboard():
     df = STATE["df"]
     analysis = STATE.get("analysis", {})
     approved = STATE.get("approved", set())
-    return (dash.metrics_text(df, analysis, approved),
+    return (f"Last updated: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            dash.metrics_text(df, analysis, approved),
             dash.priority_chart(df),
             dash.category_chart(df),
             dash.mitre_chart(df),
@@ -279,8 +281,12 @@ with gr.Blocks(title="SOC Alert Triage Agent") as demo:
         ticket_out = gr.Markdown()
 
     with gr.Tab("5. Dashboard"):
-        gr.Markdown("Analytics across the current alert queue. Click Refresh after loading or running AI.")
-        dash_refresh = gr.Button("Refresh dashboard", variant="primary")
+        gr.Markdown(
+            f"Analytics across the current alert queue. Automatically refreshes every "
+            f"{DASHBOARD_REFRESH_SECONDS} seconds."
+        )
+        dash_timer = gr.Timer(value=DASHBOARD_REFRESH_SECONDS, active=True)
+        dash_updated = gr.Markdown()
         dash_metrics = gr.Markdown()
         with gr.Row():
             dash_priority = gr.Plot(label="By priority")
@@ -291,15 +297,24 @@ with gr.Blocks(title="SOC Alert Triage Agent") as demo:
         with gr.Row():
             dash_approval = gr.Plot(label="Approvals")
 
-    load_btn.click(build_queue, inputs=up, outputs=[queue, load_msg, picker, approve_picker])
-    run_queue_btn.click(run_ai_over_queue, inputs=queue_n, outputs=[queue, queue_msg])
+    dash_outputs = [dash_updated, dash_metrics, dash_priority, dash_category,
+                    dash_mitre, dash_rule_ai, dash_approval]
+
+    load_event = load_btn.click(
+        build_queue, inputs=up, outputs=[queue, load_msg, picker, approve_picker])
+    load_event.then(refresh_dashboard, inputs=None, outputs=dash_outputs)
+    run_queue_event = run_queue_btn.click(
+        run_ai_over_queue, inputs=queue_n, outputs=[queue, queue_msg])
+    run_queue_event.then(refresh_dashboard, inputs=None, outputs=dash_outputs)
     picker.change(show_detail, inputs=picker, outputs=[detail, trace_out])
-    ai_btn.click(run_ai, inputs=picker, outputs=[detail, trace_out])
+    ai_event = ai_btn.click(run_ai, inputs=picker, outputs=[detail, trace_out])
+    ai_event.then(refresh_dashboard, inputs=None, outputs=dash_outputs)
     approve_picker.change(refresh_approval_controls, inputs=approve_picker,
                           outputs=[confirm_box, containment_box, ticket_out])
-    approve_btn.click(approve, inputs=[approve_picker, confirm_box, containment_box], outputs=ticket_out)
-    dash_refresh.click(refresh_dashboard, inputs=None,
-                       outputs=[dash_metrics, dash_priority, dash_category, dash_mitre, dash_rule_ai, dash_approval])
+    approve_event = approve_btn.click(
+        approve, inputs=[approve_picker, confirm_box, containment_box], outputs=ticket_out)
+    approve_event.then(refresh_dashboard, inputs=None, outputs=dash_outputs)
+    dash_timer.tick(refresh_dashboard, inputs=None, outputs=dash_outputs)
 
 if __name__ == "__main__":
     demo.launch()
