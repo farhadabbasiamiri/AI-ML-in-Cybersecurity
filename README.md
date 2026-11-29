@@ -141,7 +141,14 @@ Full details and troubleshooting are in **LLM_SETUP.md**. Keep Ollama bound to l
 ```bash
 pytest                    # run the unit tests
 python eval/evaluate.py   # measure accuracy against the answer key
+python eval/evaluate_agent.py  # run synthetic agent evaluation (uses configured LLM)
+python eval/evaluate_agent.py --review  # also score explanations with the rubric
 ```
+
+The agent evaluation sends five synthetic cases to the configured provider and
+reports tool/response success metrics; hosted providers may incur API usage.
+Use `--review` to inspect each generated explanation and calculate its manual
+acceptance rate using the rubric in **TECHNICAL_DOCUMENTATION.md**.
 
 The pipeline includes a supervised category model trained from
 `data/all_labels.csv`: TF-IDF features with Logistic Regression. The model is

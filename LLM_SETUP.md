@@ -89,6 +89,13 @@ The agent may also call `draft_ticket`, which creates only an in-memory
 `draft_pending_human_approval`; it is not the final ticket. Analyst approval is
 still required.
 
+For a repeatable check across five synthetic alerts, run
+`python eval/evaluate_agent.py --review`. This sends those alerts to the
+configured LLM provider (and may incur hosted API usage); it reports agent
+completion, tool execution, response structure, baseline-priority agreement,
+and RAG citation coverage, then shows each completed explanation for manual
+rubric scoring. Results are printed to the terminal and are not saved.
+
 ## Changing the model
 For the OpenAI setup, configure the key in `.env`, then select the provider and
 model before starting the app:
