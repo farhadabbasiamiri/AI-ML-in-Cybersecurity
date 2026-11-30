@@ -200,15 +200,13 @@ LLM providers, a rule-based scorer, MITRE lookup, pandas, and pytest.
 
 ## Team
 
-| Role | Owner |
+| Member | GitHub username |
 | --- | --- |
-| Project Lead and System Architect | |
-| Data and ML Engineer | |
-| AI Agent Developer | |
-| Application Developer | |
-| Testing and Security Engineer | |
-
-Every member contributes code and can explain the full system.
+| Ijan Suwal | Aesthetic99 |
+| Asmit Bhujel | asmit981 |
+| Malina Shrestha | Malina-Shrestha |
+| Adhishree Upadhayay | Adishree01 |
+| Riju Bohaju | RijuBohaju |
 
 ---
 
