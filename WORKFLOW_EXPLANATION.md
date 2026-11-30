@@ -48,9 +48,10 @@ to the LLM so its answer is grounded in project knowledge.
 
 ### LLM
 
-LLM means Large Language Model. TriageMate currently uses the Groq API with the
-configured model from `.env`. The LLM generates a readable summary, explains
-the priority, and recommends safe investigation steps.
+LLM means Large Language Model. TriageMate uses the provider and model selected
+in `.env`; supported providers are Ollama, Groq, and Gemini, with Ollama as the
+default if no provider is configured. The LLM generates a readable summary,
+priority rationale, and safe investigation steps on demand.
 
 ### Human-in-the-loop
 
@@ -67,7 +68,7 @@ Upload alerts
 Parse and normalize fields
       |
       v
-Calculate deterministic risk score
+Calculate deterministic risk score and ML category
       |
       v
 Map behavior to MITRE ATT&CK
@@ -98,8 +99,9 @@ Display dashboard and evaluation results
 
 ### Step 1: Application startup
 
-The application starts from `app.py`. It loads the Gradio interface, alert
-pipeline, RAG knowledge base, dashboard, and configured LLM provider.
+The application starts from `app.py` and initializes the Gradio interface,
+alert pipeline, dashboard, and configured LLM provider. The RAG knowledge base
+is loaded when retrieval is first requested.
 
 The optional LLM configuration is read from the project-root `.env` file:
 
@@ -110,8 +112,10 @@ LLM_MODEL=<provider-appropriate model>
 ```
 
 Ollama is the default and runs locally. Groq and Gemini require their
-provider-specific API keys. Credentials must never be included in this
-document or committed to Git. The project ignores `.env` through `.gitignore`.
+provider-specific API keys. Hosted providers receive alert content, so only
+synthetic or explicitly approved data should be sent. Credentials must never be
+included in this document or committed to Git. The project ignores `.env`
+through `.gitignore`.
 
 ### Step 2: Alert ingestion
 
@@ -208,11 +212,13 @@ analysis over a queue, the application retrieves relevant knowledge and sends
 the following information to the configured LLM provider:
 
 - Normalized alert fields
-- Rule-based score and priority
-- Category
+- Rule-based score, priority, and category
 - MITRE technique
 - Retrieved RAG knowledge
 - Relevant raw log content
+
+The ML category prediction is displayed separately and is not included in the
+LLM prompt or used to set priority.
 
 The LLM is instructed to return structured JSON containing:
 
@@ -258,11 +264,14 @@ The Alert Detail tab displays:
 - Safe next steps
 - RAG citations
 
-The tool trace shows the processing sequence:
+The trace shows the application-orchestrated processing sequence:
 
 ```text
 Parser -> Scorer -> MITRE lookup -> RAG retrieval -> configured LLM or fallback
 ```
+
+This is a fixed application trace, not evidence that the LLM dynamically
+selected or invoked tools.
 
 ### Step 11: Human review and approval
 
@@ -286,26 +295,30 @@ information such as:
 - Category
 - MITRE technique
 - Summary
-- Priority reason
 - Recommended next steps
 - RAG citations
-- Approval status
-- Containment approval status
+- `approved_by`
+- `containment_approved`
 
 ### Step 13: Dashboard
 
 The Dashboard tab summarizes the current alert batch. It displays alert
 priorities, categories, MITRE techniques, rule-versus-AI priorities, and
-approved alerts.
+approved alerts. It refreshes when the tab is selected, and the manual refresh
+button remains available.
 
 ### Step 14: Evaluation
 
-`eval/evaluate.py` evaluates the deterministic baseline against the labelled
-answer key. It reports category accuracy, priority precision, priority recall,
-F1 score, and High/Critical recall.
+`eval/evaluate.py` evaluates the rule-based baseline against all 188 labelled
+alerts and the ML category model on one stratified 47-alert hold-out split. The
+latest run reported 67.0% rule-based category accuracy, 35.0% High/Critical
+recall, and 97.9% ML category accuracy on that split. The split is not grouped
+by source or scenario, so the ML result is preliminary. The evaluator does not
+measure LLM explanation quality.
 
-The unit tests in `tests/test_pipeline.py` verify parser behavior, scoring,
-MITRE mapping, RAG retrieval, and fallback behavior.
+Run `pytest` to check the current pipeline and dashboard refresh tests. These
+tests verify component behavior; they are not a formal end-to-end explanation
+quality evaluation.
 
 ## 5. How to explain the design to teammates
 

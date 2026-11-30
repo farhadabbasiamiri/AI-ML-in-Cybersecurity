@@ -1,6 +1,6 @@
 # TriageMate
 
-**SOC Alert Triage Agent** - a local AI agent that helps a security analyst sort a flood of alerts in minutes.
+**SOC Alert Triage Agent** - a hybrid AI-assisted application that helps security analysts review and prioritize alerts.
 
 Group 1A capstone project, AI/ML in Cybersecurity, Laurentian University, Fall 2026.
 **For defensive cybersecurity use only.**
@@ -9,23 +9,20 @@ Group 1A capstone project, AI/ML in Cybersecurity, Laurentian University, Fall 2
 
 ## What it does
 
-Security analysts receive far more alerts than they can read, and most are harmless. TriageMate does the first pass for them. An analyst loads a batch of SIEM alerts, and for each one the agent:
+Security analysts receive far more alerts than they can read, and many are benign or false positives. TriageMate provides an initial analysis when an analyst loads a batch of SIEM-style alerts:
 
-1. Summarizes what happened in plain English.
-2. Maps it to a MITRE ATT&CK tactic and technique.
-3. Assigns a risk score and priority, and explains why.
-4. Recommends safe next investigation steps.
+1. Normalizes alert fields and calculates a deterministic risk score and priority.
+2. Predicts an alert category with a supervised ML model and maps recognizable behavior to MITRE ATT&CK.
+3. On request, retrieves relevant playbook/ATT&CK knowledge and asks the configured LLM for a summary, priority rationale, and safe next steps.
 
-Nothing becomes a final ticket until the analyst approves it. The default is
-local Ollama, but the project can also use a hosted Groq or Gemini model when
-you do not want to download a multi-gigabyte local model.
+AI analysis is on demand, not run for every alert automatically. The application orchestrates the processing steps in fixed code paths; the LLM does not dynamically select or call tools. Nothing becomes a final ticket until the analyst approves it. Ollama is the default provider; Groq and Gemini are optional hosted alternatives.
 
 ---
 
 ## How it works
 
 TriageMate uses a hybrid design. Plain Python always parses, scores, classifies,
-and maps each alert before any model call, so the queue works even if the model
+and maps each alert before any LLM call, so the queue works even if the provider
 is offline. When analysis is requested, the app retrieves relevant knowledge
 and sends the alert plus deterministic results to the configured LLM for an
 analyst-facing explanation. The analyst approves before anything is finalized.
@@ -61,8 +58,8 @@ explanation, so the workflow does not stall.
 triagemate/
   app.py                 Gradio web app (the interface)
   data/
-    all_alerts.jsonl     110 alerts (synthetic + real OTRF + ransomware)
-    all_labels.csv       answer key for evaluation
+    all_alerts.jsonl     188 alerts (93 OTRF + 4 Splunk + 91 synthetic)
+    all_labels.csv       labels used for model training and evaluation
     generate_alerts.py   synthetic alert generator
     expand_dataset.py    dataset expansion helper
     DATA_CARD.md         where the data came from and its limits
@@ -81,11 +78,13 @@ triagemate/
   eval/
     evaluate.py          precision and recall against the answer key
   tests/
-    test_pipeline.py     unit tests (pytest)
+    test_pipeline.py         pipeline tests (pytest)
+    test_dashboard_refresh.py dashboard auto-refresh test
   requirements.txt
   LLM_SETUP.md           how to turn on the local LLM
   TECHNICAL_DOCUMENTATION.md
   WORKFLOW_EXPLANATION.md
+  TriageMate_Final_Report.docx
   .env.example           copy to .env to change providers
 ```
 
@@ -101,7 +100,8 @@ python -m venv .venv
 
 # 2. activate it
 source .venv/Scripts/activate      # Windows (Git Bash)
-# .venv\Scripts\activate           # Windows (Command Prompt)
+# .venv\Scripts\Activate.ps1       # Windows PowerShell
+# .venv\Scripts\activate.bat       # Windows Command Prompt
 # source .venv/bin/activate        # Mac or Linux
 
 # 3. install the libraries
@@ -124,7 +124,7 @@ The terminal prints a local address such as `http://127.0.0.1:7860`. Open it in 
 2. **Alert queue** - review all alerts sorted by rule priority and score. Run AI analysis over the highest-risk alerts when needed; rule-versus-AI disagreements are highlighted for review.
 3. **Alert detail** - pick an alert to see deterministic results, MITRE mapping, reasons, and raw data. Click "Run AI analysis" for the grounded summary and safe next steps, with a trace of the parser, scorer, MITRE, RAG, and LLM steps.
 4. **Approval & ticket** - run AI analysis, confirm analyst review, and approve an alert to create its structured JSON ticket. Recommended containment actions require a separate approval.
-5. **Dashboard** - refresh summary metrics and charts for priorities, categories, MITRE techniques, rule-versus-AI results, and ticket approvals.
+5. **Dashboard** - summary metrics and charts for priorities, categories, MITRE techniques, rule-versus-AI results, and ticket approvals; it refreshes when opened and also has a manual refresh button.
 
 To stop the app, press Ctrl and C in the terminal.
 
@@ -153,19 +153,39 @@ pytest                    # run the unit tests
 python eval/evaluate.py   # measure accuracy against the answer key
 ```
 
+Run these commands after activating the project virtual environment. On Windows,
+you can also call its interpreter directly:
+
+```powershell
+.\.venv\Scripts\python.exe eval\evaluate.py
+```
+
+In Git Bash, use forward slashes:
+
+```bash
+./.venv/Scripts/python.exe eval/evaluate.py
+```
+
 The pipeline includes a supervised category model trained from
 `data/all_labels.csv`: TF-IDF features with Logistic Regression. The model is
-evaluated on a stratified held-out test split by `eval/evaluate.py`; the
-rule-based category and priority scorer remains the safety baseline. The
-evaluation also reports per-priority precision, recall, F1, and High/Critical
-recall. Current results can change when the dataset changes, so use the
-evaluation command for the latest numbers.
+evaluated on one stratified 75/25 held-out split (47 test alerts); the
+rule-based category and priority scorer is evaluated against all 188 labels.
+The latest run reported 97.9% ML category accuracy on that split, 67.0%
+rule-based category accuracy, and 35.0% rule-based High/Critical recall. The ML
+result is preliminary: the split is alert-level, not source- or scenario-grouped,
+and similar examples may occur in both sets. Rule-based recall is not sufficient
+for autonomous prioritization. The evaluation does not quantitatively score LLM
+explanation quality. Re-run the command after changing the data or code.
 
 ---
 
 ## Data
 
-The dataset combines three sources: 100 synthetic alerts generated with a fixed seed, 4 real attack recordings from the OTRF Security-Datasets, and 6 ransomware alerts modelled on the splunk/attack_data datasets. Every alert carries a `data_source` field. Full detail, schema, and limitations are in **data/DATA_CARD.md**. All data is synthetic or from public research datasets; no real company logs or personal data are used.
+The current dataset contains 188 labelled alerts: 93 from OTRF Security-Datasets,
+4 from Splunk Attack Data, and 91 generated by the project's synthetic alert
+generator. Every alert has a `data_source` reference; labels are stored separately.
+Counts, schema, provenance, and limitations are documented in **data/DATA_CARD.md**.
+The project uses synthetic and public research data, not live organizational logs.
 
 ---
 
@@ -175,9 +195,9 @@ The dataset combines three sources: 100 synthetic alerts generated with a fixed 
 2. Human approval is required before any ticket is finalized; AI analysis must be run first.
 3. Recommended containment actions require a separate analyst confirmation.
 4. Synthetic and public research data only.
-5. The local model stays bound to localhost.
+5. When using Ollama, keep its unauthenticated service bound to localhost.
 6. No API keys or credentials are committed to the repository.
-7. A single agent with deterministic tools, not a multi-agent system.
+7. The application orchestrates deterministic components in a fixed sequence; the LLM does not dynamically select tools.
 
 ---
 
@@ -191,10 +211,11 @@ LLM providers, a rule-based scorer, MITRE lookup, pandas, and pytest.
 ## Roadmap
 
 1. Done: data pipeline, rule-based scorer, supervised ML category model, MITRE
-   lookup, RAG playbook retrieval (built-in TF-IDF with optional Chroma),
-   configurable LLM agent with fallback, queue-wide analysis, tool trace,
-   Gradio dashboard, human and containment approval gates, tests, and evaluation.
-2. Next: logging/monitoring, Docker packaging, and the final report and demo.
+   lookup, RAG retrieval, configurable LLM explanation with fallback, on-demand
+   queue analysis, processing trace, Gradio dashboard, approval gates, tests,
+   evaluation, and **TriageMate_Final_Report.docx**.
+2. Next: source-grouped evaluation, systematic LLM output review,
+   logging/monitoring, and Docker packaging.
 
 ---
 
@@ -215,5 +236,4 @@ LLM providers, a rule-based scorer, MITRE lookup, pandas, and pytest.
 - MITRE ATT&CK, https://attack.mitre.org
 - OTRF Security-Datasets, https://github.com/OTRF/Security-Datasets
 - Splunk Attack Data, https://github.com/splunk/attack_data
-
-Reference projects studied during design are credited in the final report.
+- The final report and data card list the dataset and framework references.

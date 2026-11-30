@@ -21,7 +21,7 @@ use only synthetic or approved data.
 ## 1. Install Ollama
 Download from https://ollama.com and install it. It runs in the background.
 
-## 2. Pull a model that supports tool/JSON output
+## 2. Pull a model that supports JSON output
 ```bash
 ollama pull llama3.1:8b      # recommended, ~4.7 GB
 # or a smaller/faster option:
@@ -39,8 +39,15 @@ Ollama serves on http://localhost:11434 by default. Keep it bound to localhost
 ```bash
 python app.py
 ```
+Run this from the activated project virtual environment. On Windows PowerShell,
+activate it with `.venv\Scripts\Activate.ps1`; in Git Bash, use
+`source .venv/Scripts/activate`.
+
 On the Upload tab after loading, the status line shows the configured provider.
 Open the Alert detail tab, pick an alert, and click "Run AI analysis".
+
+The current application uses fixed Python orchestration: the LLM returns a
+structured analysis but does not dynamically select or call tools.
 
 ## Changing the model
 Set an environment variable before running (optional):
